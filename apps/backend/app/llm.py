@@ -1,15 +1,19 @@
 """LiteLLM wrapper for multi-provider AI support."""
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
+import os
 import re
+import tempfile
 import threading
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
 from functools import cache
+from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -37,6 +41,8 @@ if TYPE_CHECKING:
     from litellm import Router
 
 LITELLM_LOGGER_NAMES = ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy")
+_CL100K_CACHE_KEY = "9b5ad71b2ce5302211f9c61530b329a4922fc6a4"
+_CL100K_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
 
 
 def _configure_litellm_logging() -> None:
@@ -44,6 +50,77 @@ def _configure_litellm_logging() -> None:
     numeric_level = getattr(logging, settings.log_llm, logging.WARNING)
     for logger_name in LITELLM_LOGGER_NAMES:
         logging.getLogger(logger_name).setLevel(numeric_level)
+
+
+def _configure_tiktoken_cache(litellm: ModuleType) -> None:
+    """Use LiteLLM's bundled cl100k data without allowing a network fallback.
+
+    LiteLLM's Windows wheel currently stores the otherwise correct cache file
+    with CRLF line endings. Tiktoken verifies the exact upstream bytes, deletes
+    that file as invalid, then tries to download it. Normalize the bundled data
+    into the writable application cache when needed; other platforms can use the
+    package resource directly.
+    """
+    configured_cache = os.environ.get("CUSTOM_TIKTOKEN_CACHE_DIR") or os.environ.get(
+        "TIKTOKEN_CACHE_DIR"
+    )
+    if configured_cache:
+        # LiteLLM's default-encoding module recognizes only the CUSTOM_ name
+        # before it overwrites TIKTOKEN_CACHE_DIR with its package directory.
+        os.environ.setdefault("CUSTOM_TIKTOKEN_CACHE_DIR", configured_cache)
+        return
+
+    package_root = Path(str(litellm.__file__)).resolve().parent
+    bundled_dir = package_root / "litellm_core_utils" / "tokenizers"
+    bundled_file = bundled_dir / _CL100K_CACHE_KEY
+    try:
+        contents = bundled_file.read_bytes()
+    except OSError:
+        return
+
+    if hashlib.sha256(contents).hexdigest() == _CL100K_SHA256:
+        os.environ["CUSTOM_TIKTOKEN_CACHE_DIR"] = str(bundled_dir)
+        os.environ["TIKTOKEN_CACHE_DIR"] = str(bundled_dir)
+        return
+
+    normalized = contents.replace(b"\r\n", b"\n")
+    if hashlib.sha256(normalized).hexdigest() != _CL100K_SHA256:
+        logging.getLogger(__name__).warning(
+            "LiteLLM's bundled cl100k tokenizer cache failed validation."
+        )
+        return
+
+    cache_dir = settings.data_dir / ".cache" / "tiktoken"
+    target = cache_dir / _CL100K_CACHE_KEY
+    temporary: Path | None = None
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        valid_target = target.is_file() and (
+            hashlib.sha256(target.read_bytes()).hexdigest() == _CL100K_SHA256
+        )
+        if not valid_target:
+            with tempfile.NamedTemporaryFile(
+                dir=cache_dir,
+                prefix=f".{_CL100K_CACHE_KEY}.",
+                delete=False,
+            ) as output:
+                temporary = Path(output.name)
+                output.write(normalized)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, target)
+            temporary = None
+    except OSError as error:
+        logging.getLogger(__name__).warning(
+            "Could not prepare the bundled tiktoken cache: %s", error
+        )
+        return
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+    os.environ["CUSTOM_TIKTOKEN_CACHE_DIR"] = str(cache_dir)
+    os.environ["TIKTOKEN_CACHE_DIR"] = str(cache_dir)
 
 
 @cache
@@ -54,6 +131,8 @@ def _litellm() -> ModuleType:
     tools) never calls a model, so nothing imports it at module load.
     """
     import litellm
+
+    _configure_tiktoken_cache(litellm)
 
     # After the import, so LiteLLM's own logger setup can't override it.
     _configure_litellm_logging()
@@ -1262,42 +1341,6 @@ _router_config_key: str = ""
 _router_lock = threading.Lock()
 
 
-@cache
-def _policy_router_class() -> type["Router"]:
-    """Define the Router subclass on first use; subclassing imports LiteLLM."""
-    litellm = _litellm()
-
-    class _PolicyRouter(litellm.Router):
-        """Apply the complete app retry policy with the installed LiteLLM Router.
-
-        LiteLLM 1.86.2's retry-policy dispatcher does not classify
-        ``InternalServerError`` even though ``RetryPolicy`` exposes the matching
-        field. Its ``None`` result falls back to the Router-wide retry count.
-        Keep that compatibility correction confined to the omitted exception.
-        LiteLLM 1.103+ dispatches it natively with the same count of 2, so the
-        override is now a version-independent guard rather than a correction.
-        """
-
-        async def make_call(
-            self,
-            original_function: Any,
-            *args: Any,
-            **kwargs: Any,
-        ) -> Any:
-            try:
-                return await super().make_call(original_function, *args, **kwargs)
-            except litellm.InternalServerError as error:
-                # Verified against pinned LiteLLM 1.86.2: the outer
-                # async_function_with_retries awaits self.make_call(), then reads
-                # e.num_retries in its except block before consulting retry policy.
-                # Base make_call performs one provider invocation, not the retry
-                # loop, so this override is observed before another attempt.
-                error.num_retries = 2
-                raise
-
-    return _PolicyRouter
-
-
 def _config_fingerprint(config: LLMConfig) -> str:
     """Generate a fingerprint to detect config changes.
 
@@ -1327,7 +1370,10 @@ def _build_router(config: LLMConfig) -> Router:
 
     from litellm.router import RetryPolicy
 
-    return _policy_router_class()(
+    # LiteLLM 1.103+ dispatches InternalServerError through RetryPolicy natively.
+    # Current Router releases also forbid subclassing, so keep the policy entirely
+    # in the supported constructor API.
+    return _litellm().Router(
         model_list=[
             {
                 "model_name": "primary",

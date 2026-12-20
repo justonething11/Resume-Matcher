@@ -15,6 +15,7 @@ import { X } from '@/components/ui/icons/x';
  */
 const root = path.resolve(__dirname, '..');
 const dir = path.join(root, 'components/ui/icons');
+const normalized = (contents: string) => contents.replace(/\r\n/g, '\n');
 const regular = (name: string) =>
   [
     ...fs
@@ -34,7 +35,9 @@ describe('components/ui/icons', () => {
 
     expect(generated.sort()).toEqual(Object.keys(planned).sort());
     for (const [file, contents] of Object.entries(planned)) {
-      expect(fs.readFileSync(path.join(dir, file), 'utf8'), file).toBe(contents);
+      expect(normalized(fs.readFileSync(path.join(dir, file), 'utf8')), file).toBe(
+        normalized(contents)
+      );
     }
     expect(Object.keys(planned)).toHaveLength(importedIcons(root).length);
   });
@@ -68,13 +71,12 @@ describe('components/ui/icons', () => {
   it('refuses an import whose path is not the icon it names', async () => {
     const app = fs.mkdtempSync(path.join(os.tmpdir(), 'icons-'));
     try {
-      fs.symlinkSync(path.join(root, 'node_modules'), path.join(app, 'node_modules'));
       for (const dir of ['app', 'components', 'hooks', 'lib']) fs.mkdirSync(path.join(app, dir));
       fs.writeFileSync(
         path.join(app, 'app/page.tsx'),
         "import { ArrowLeft } from '@/components/ui/icons/arrow-right';\n"
       );
-      await expect(plannedIcons(app)).rejects.toThrow(
+      await expect(plannedIcons(app, root)).rejects.toThrow(
         "Import ArrowLeft from '@/components/ui/icons/arrow-left', not 'arrow-right'"
       );
     } finally {

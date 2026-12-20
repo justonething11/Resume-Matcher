@@ -38,6 +38,19 @@ def _response(payload: object) -> litellm.ModelResponse:
     )
 
 
+def _disable_router_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+    router: litellm.Router,
+) -> None:
+    """Keep retry-contract tests fast through LiteLLM's current host API."""
+
+    async def no_sleep(_host: object, _seconds: float) -> None:
+        return None
+
+    host = router.__dict__["_core"].__dict__["_host"]
+    monkeypatch.setattr(type(host), "sleep", no_sleep)
+
+
 @pytest.mark.parametrize("completion", [llm.complete, llm.complete_json])
 async def test_prompt_limit_uses_dedicated_exception(completion: Any) -> None:
     from app.ai_limits import MAX_PROMPT_CHARACTERS, PromptSizeError
@@ -72,7 +85,7 @@ async def test_real_router_enforces_transport_retry_budget(
         raise _error(kind)
 
     monkeypatch.setattr(litellm, "acompletion", failing_provider)
-    monkeypatch.setattr(router, "_time_to_sleep_before_retry", lambda **_kwargs: 0)
+    _disable_router_backoff(monkeypatch, router)
     monkeypatch.setattr(llm, "get_router", lambda _config=None: (router, CONFIG))
     monkeypatch.setattr(llm, "_supports_json_mode", lambda _model: False)
 
@@ -95,7 +108,7 @@ async def test_exhausted_transport_error_does_not_start_content_retry(
         raise _error("Timeout")
 
     monkeypatch.setattr(litellm, "acompletion", failing_provider)
-    monkeypatch.setattr(router, "_time_to_sleep_before_retry", lambda **_kwargs: 0)
+    _disable_router_backoff(monkeypatch, router)
     monkeypatch.setattr(llm, "get_router", lambda _config=None: (router, CONFIG))
     monkeypatch.setattr(llm, "_supports_json_mode", lambda _model: False)
 
@@ -125,7 +138,7 @@ async def test_recovered_transport_retry_accepts_legitimate_sparse_resume(
         return _response(sparse)
 
     monkeypatch.setattr(litellm, "acompletion", alternating)
-    monkeypatch.setattr(router, "_time_to_sleep_before_retry", lambda **_kwargs: 0)
+    _disable_router_backoff(monkeypatch, router)
     monkeypatch.setattr(llm, "get_router", lambda _config=None: (router, CONFIG))
     monkeypatch.setattr(llm, "_supports_json_mode", lambda _model: False)
 

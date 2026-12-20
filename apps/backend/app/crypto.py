@@ -38,10 +38,12 @@ def _write_secret(path: Path, key: bytes, *, exclusive: bool = False) -> None:
     The key is written **in full** to a temp file in the same directory (mode
     0600 via ``mkstemp``), fsync'd, then moved into place atomically — so a
     concurrent reader can never observe a partial key. With ``exclusive=True``
-    the move is an atomic hard-link that raises ``FileExistsError`` if the
-    target already exists (first-run generation must not clobber a secret that
-    may already have encrypted data); otherwise it is an atomic replace (used to
-    overwrite a corrupt/unreadable secret).
+    the move is exclusive and raises ``FileExistsError`` if the target already
+    exists (first-run generation must not clobber a secret that may already have
+    encrypted data); otherwise it is an atomic replace (used to overwrite a
+    corrupt/unreadable secret). POSIX uses a hard link for the exclusive move;
+    Windows uses an atomic rename because creating hard links may require rights
+    unavailable to sandboxed or managed desktop applications.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".secret_key.tmp.")
@@ -59,9 +61,12 @@ def _write_secret(path: Path, key: bytes, *, exclusive: bool = False) -> None:
         os.close(fd)
     try:
         if exclusive:
-            # Atomic + exclusive: fails if the target exists, and the linked
-            # file is already complete (no partial-read window).
-            os.link(tmp, path)
+            # Both operations fail if the target exists and publish an already
+            # complete file atomically, leaving no partial-read window.
+            if os.name == "nt":
+                os.rename(tmp, path)
+            else:
+                os.link(tmp, path)
         else:
             os.replace(tmp, path)
     finally:

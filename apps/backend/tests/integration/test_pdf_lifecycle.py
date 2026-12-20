@@ -137,6 +137,11 @@ async def test_simultaneous_recovery_callers_install_one_browser(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Concurrent callers share one replacement without overwriting ownership."""
+    # Replacing Chromium and opening four pages can exceed the fixture's tight
+    # two-second synthetic budget on Windows under load. Keep this far below the
+    # production default while allowing the real-browser concurrency assertion
+    # to measure ownership rather than machine startup speed.
+    monkeypatch.setattr(pdf_module, "_PDF_RENDER_TIMEOUT_SECONDS", 5.0)
     await _render_or_skip()
     disconnected = pdf_module._browser
     assert disconnected is not None

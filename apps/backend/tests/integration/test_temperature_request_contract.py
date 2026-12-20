@@ -38,10 +38,11 @@ def serialized_cases(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]
         env=environment,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    cases = json.loads(output_path.read_text())
+    cases = json.loads(output_path.read_text(encoding="utf-8"))
     return {
         "|".join(
             (
