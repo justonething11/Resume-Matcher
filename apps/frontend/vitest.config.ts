@@ -21,6 +21,10 @@ export default defineConfig({
     // which takes about 5s on slower machines (Windows); the 5s default then
     // times it out and the rest of the file fails after it.
     testTimeout: 30_000,
+    // Higher defaults make several animation-heavy jsdom files contend for CPU
+    // and miss their timing windows on Windows. Four workers keeps the full suite
+    // deterministic while preserving file-level isolation.
+    maxWorkers: 4,
     execArgv: process.allowedNodeEnvironmentFlags.has(WEBSTORAGE_FLAG) ? [WEBSTORAGE_FLAG] : [],
   },
   resolve: {

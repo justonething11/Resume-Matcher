@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
 
@@ -71,16 +72,22 @@ def test_failure_traceback_is_private_while_public_artifacts_stay_generic(
     bundle.write_json(bundle.dir / "summary.json", summary)
 
     public_text = "\n".join(
-        (bundle.dir / name).read_text() for name in ("flow-trace.json", "summary.json")
+        (bundle.dir / name).read_text(encoding="utf-8")
+        for name in ("flow-trace.json", "summary.json")
     )
     assert (
-        json.loads((bundle.dir / "flow-trace.json").read_text())["stages"][0]["error"]
+        json.loads((bundle.dir / "flow-trace.json").read_text(encoding="utf-8"))[
+            "stages"
+        ][0]["error"]
         == "RuntimeError"
     )
     assert private_marker not in public_text
 
     diagnostic_path = bundle.private_diagnostic_path
-    diagnostic = diagnostic_path.read_text()
+    diagnostic = diagnostic_path.read_text(encoding="utf-8")
     assert "Traceback (most recent call last)" in diagnostic
     assert private_marker in diagnostic
-    assert stat.S_IMODE(diagnostic_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        # POSIX exposes owner/group permission bits. Windows protects the file
+        # through ACLs, so its synthesized chmod bits cannot prove mode 0600.
+        assert stat.S_IMODE(diagnostic_path.stat().st_mode) == 0o600

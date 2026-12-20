@@ -1,5 +1,7 @@
 """Tests for the Fernet API-key encryption helper."""
 
+import os
+
 import pytest
 
 from app import crypto
@@ -26,10 +28,12 @@ class TestCrypto:
         crypto.encrypt("x")
         secret = isolated_secret / ".secret_key"
         assert secret.exists()
-        # Owner read/write only (mode bits 0o600). Skip the check on platforms
-        # that don't support chmod semantics.
-        mode = secret.stat().st_mode & 0o777
-        assert mode == 0o600
+        if os.name != "nt":
+            # POSIX owner read/write only. Windows protects the file with ACLs;
+            # its chmod mode bits do not represent owner/group permissions.
+            assert secret.stat().st_mode & 0o777 == 0o600
+        else:
+            assert secret.read_bytes()
 
     def test_empty_inputs(self, isolated_secret):
         assert crypto.encrypt("") == ""

@@ -7,6 +7,8 @@ data/*.migrated
 data/database.json*
 # Uploaded resume files: personal data, like everything else in data/.
 data/uploads/
+# Runtime caches derived from installed dependencies; safe to regenerate.
+data/.cache/
 !data/.gitkeep
 
 # Config file with API keys - NEVER COMMIT

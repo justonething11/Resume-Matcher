@@ -52,6 +52,13 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
+def assert_private_file(path: Path) -> None:
+    """Check the portable part of private-file creation on every platform."""
+    assert path.is_file()
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
 @pytest.mark.parametrize("source", ["encrypted", "environment", "local"])
 def test_owned_backend_reads_seed_and_selected_credentials_then_tears_down(
     tmp_path: Path,
@@ -105,11 +112,18 @@ def test_owned_backend_reads_seed_and_selected_credentials_then_tears_down(
             cwd=Path(__file__).resolve().parents[2],
             env={
                 "PATH": os.environ.get("PATH", ""),
+                "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+                "USERPROFILE": os.environ.get("USERPROFILE", ""),
+                "TEMP": os.environ.get("TEMP", ""),
+                "TMP": os.environ.get("TMP", ""),
                 "DATA_DIR": str(bundle.data_dir),
                 "LLM_API_KEY": "",
                 "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+                "PYTHONUTF8": "1",
+                "PYTHONIOENCODING": "utf-8",
             },
             text=True,
+            encoding="utf-8",
             capture_output=True,
             check=True,
             timeout=20,
@@ -120,7 +134,7 @@ def test_owned_backend_reads_seed_and_selected_credentials_then_tears_down(
             "model": "synthetic-monitor-model",
             "key_hash": hashlib.sha256(key.encode()).hexdigest(),
         }
-        config_text = (bundle.data_dir / "config.json").read_text()
+        config_text = (bundle.data_dir / "config.json").read_text(encoding="utf-8")
         assert (
             "synthetic-monitor-key" not in config_text and "api_key" not in config_text
         )
@@ -197,11 +211,14 @@ tailoring.refine_resume = refine
 resumes.generate_auxiliary_messages = auxiliary
 tailoring.generate_auxiliary_messages = auxiliary
 uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[1]))
-"""
+""",
+        encoding="utf-8",
     )
     real_popen = subprocess.Popen
 
     def start(command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        if "env" not in kwargs:
+            return real_popen(command, **kwargs)
         env = dict(kwargs["env"])
         env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
         return real_popen(
@@ -220,10 +237,13 @@ uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[1]))
         ]
     )
     bundles = list((tmp_path / "bundles").iterdir())
-    trace = json.loads((bundles[0] / "flow-trace.json").read_text())
+    trace = json.loads((bundles[0] / "flow-trace.json").read_text(encoding="utf-8"))
     assert result == 0, trace
     assert (
-        json.loads((bundles[0] / "manifest.json").read_text())["intensity"] == "nudge"
+        json.loads((bundles[0] / "manifest.json").read_text(encoding="utf-8"))[
+            "intensity"
+        ]
+        == "nudge"
     )
     assert [step["stage"] for step in trace["stages"]] == [
         "seed-master",
@@ -237,7 +257,7 @@ uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[1]))
     assert trace["stages"][1]["ms"] > 0 and trace["stages"][2]["ms"] > 0
     assert trace["stages"][4]["skipped"] is True
     assert not (bundles[0] / "data" / ".secret_key").exists()
-    summary = json.loads((bundles[0] / "summary.json").read_text())
+    summary = json.loads((bundles[0] / "summary.json").read_text(encoding="utf-8"))
     assert summary["variations"] == 1 and summary["min_judge_score"] == 4
 
 
@@ -277,19 +297,20 @@ def test_public_sweep_persists_stage_failure_and_teardown_on_abort(
         cli.main(["sweep", "--no-frontend"])
     teardown.assert_called_once()
     run = next((tmp_path / "bundles").iterdir())
-    trace = json.loads((run / "flow-trace.json").read_text())
+    trace = json.loads((run / "flow-trace.json").read_text(encoding="utf-8"))
     boot = next(step for step in trace["stages"] if step["stage"] == "boot")
     assert boot["ok"] is False
     assert boot["cancelled"] == isinstance(failure, KeyboardInterrupt)
     assert boot["ms"] >= 0
     public_text = "\n".join(
-        (run / name).read_text() for name in ("flow-trace.json", "summary.json")
+        (run / name).read_text(encoding="utf-8")
+        for name in ("flow-trace.json", "summary.json")
     )
     if str(failure):
         assert str(failure) not in public_text
 
     diagnostic_path = run / "logs" / "private-diagnostics.log"
-    diagnostic = diagnostic_path.read_text()
+    diagnostic = diagnostic_path.read_text(encoding="utf-8")
     assert type(failure).__name__ in diagnostic
     if str(failure):
         assert str(failure) in diagnostic
@@ -321,8 +342,8 @@ def test_frontend_proxy_targets_the_owned_backend(
     try:
         assert servers.boot()["frontend_up"] is True
         assert commands[0]["start_new_session"] is (os.name != "nt")
-        assert (bundle.logs_dir / "backend.log").stat().st_mode & 0o777 == 0o600
-        assert (bundle.logs_dir / "frontend.log").stat().st_mode & 0o777 == 0o600
+        assert_private_file(bundle.logs_dir / "backend.log")
+        assert_private_file(bundle.logs_dir / "frontend.log")
         assert commands[1]["env"]["BACKEND_ORIGIN"] == "http://127.0.0.1:18000"
         assert commands[0]["env"]["FRONTEND_BASE_URL"] == "http://127.0.0.1:13000"
     finally:
@@ -382,7 +403,7 @@ def test_artifact_write_failure_marks_tailor_stage_failed(
     monkeypatch.setattr(Bundle, "write_json", staticmethod(write))
     assert cli.main(["sweep", "--no-frontend"]) == 1
     run = next((tmp_path / "bundles").iterdir())
-    trace = json.loads((run / "flow-trace.json").read_text())
+    trace = json.loads((run / "flow-trace.json").read_text(encoding="utf-8"))
     assert (
         next(item for item in trace["stages"] if item["stage"] == "tailor:synthetic")[
             "ok"
@@ -429,7 +450,7 @@ def test_judge_artifact_write_failure_marks_run_failed(
     monkeypatch.setattr(Bundle, "write_json", staticmethod(write))
     assert cli.main(["sweep", "--no-frontend"]) == 1
     run = next((tmp_path / "bundles").iterdir())
-    trace = json.loads((run / "flow-trace.json").read_text())
+    trace = json.loads((run / "flow-trace.json").read_text(encoding="utf-8"))
     assert (
         next(item for item in trace["stages"] if item["stage"] == "judge:synthetic")[
             "ok"
@@ -437,7 +458,12 @@ def test_judge_artifact_write_failure_marks_run_failed(
         is False
     )
     assert trace["all_passed"] is False
-    assert json.loads((run / "summary.json").read_text())["flow_all_passed"] is False
+    assert (
+        json.loads((run / "summary.json").read_text(encoding="utf-8"))[
+            "flow_all_passed"
+        ]
+        is False
+    )
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group regression")

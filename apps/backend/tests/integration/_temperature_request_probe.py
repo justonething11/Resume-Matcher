@@ -5,19 +5,40 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import socket
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+_REAL_SOCKETPAIR = socket.socketpair
+_CREATING_SOCKETPAIR = False
+
+
+def _guarded_socketpair(
+    *args: Any, **kwargs: Any
+) -> tuple[socket.socket, socket.socket]:
+    """Allow only the loopback connect Windows uses to emulate socketpair()."""
+    global _CREATING_SOCKETPAIR
+
+    _CREATING_SOCKETPAIR = True
+    try:
+        return _REAL_SOCKETPAIR(*args, **kwargs)
+    finally:
+        _CREATING_SOCKETPAIR = False
+
 
 def _block_external_io(event: str, args: tuple[object, ...]) -> None:
     """Fail the probe if the mocked SDK transport ever reaches the network."""
+    if event == "socket.connect" and _CREATING_SOCKETPAIR:
+        return
     if event in {"socket.connect", "socket.getaddrinfo"}:
         raise RuntimeError(f"temperature contract probe blocked {event}: {args!r}")
 
 
+if sys.platform == "win32":
+    socket.socketpair = _guarded_socketpair
 sys.addaudithook(_block_external_io)
 
 if "DATA_DIR" not in os.environ or "CONFIG_FILE_PATH" not in os.environ:

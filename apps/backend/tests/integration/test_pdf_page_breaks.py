@@ -35,7 +35,7 @@ LONG_BULLET = (
 
 def _page_break_css() -> str:
     """The PAGE BREAK CONTROL block, exactly as the print route ships it."""
-    css = GLOBALS_CSS.read_text()
+    css = GLOBALS_CSS.read_text(encoding="utf-8")
     match = re.search(r"/\* =+\s+PAGE BREAK CONTROL.*?(?=/\* Home hero)", css, re.S)
     assert match, "PAGE BREAK CONTROL block not found in globals.css"
     return match.group(0)
@@ -94,6 +94,14 @@ async def _pdf_pages(html: str) -> list[str]:
     ]
 
 
+def _page_of(pages: list[str], text: str) -> int:
+    """Locate text despite PDF extractors inserting spaces between glyphs."""
+    compact = "".join(text.split())
+    return next(
+        index for index, page in enumerate(pages) if compact in "".join(page.split())
+    )
+
+
 async def test_consecutive_long_entries_do_not_push_experience_to_the_next_page() -> (
     None
 ):
@@ -101,19 +109,16 @@ async def test_consecutive_long_entries_do_not_push_experience_to_the_next_page(
 
     assert len(pages) >= 2
     assert "EXPERIENCE" in pages[0], "Experience was pushed to page 2, leaving a gap"
-    assert "Entry 1" in pages[0]
+    assert _page_of(pages, "Entry 1") == 0
 
 
 async def test_an_entry_too_tall_for_the_page_splits_between_bullets() -> None:
     # A long summary leaves too little room on page 1 for this 10-bullet entry,
     # so it must split: whole-entry pagination would move it all to page 2.
-    pages = await _pdf_pages(_resume_html([10], summary_repeats=65))
+    pages = await _pdf_pages(_resume_html([10], summary_repeats=50))
 
-    def page_of(text: str) -> int:
-        return next(i for i, page in enumerate(pages) if text in page)
-
-    bullet_pages = [page_of(f"Bullet 1.{n} ") for n in range(1, 11)]
-    assert page_of("Entry 1") == 0, "the entry was moved whole to page 2"
+    bullet_pages = [_page_of(pages, f"Bullet 1.{n} ") for n in range(1, 11)]
+    assert _page_of(pages, "Entry 1") == 0, "the entry was moved whole to page 2"
     assert bullet_pages[-1] > 0, "the entry did not split"
     # The header keeps its first two bullets, and the last two stay together.
     assert bullet_pages[0] == bullet_pages[1] == 0
@@ -131,7 +136,11 @@ async def test_an_entry_too_tall_for_the_page_splits_between_bullets() -> None:
 def _template_css(*modules: str) -> str:
     """CSS module files as written (class names unhashed), plus the page-break block."""
     css = "".join(
-        re.sub(r"@import[^;]*;", "", (TEMPLATE_STYLES / name).read_text())
+        re.sub(
+            r"@import[^;]*;",
+            "",
+            (TEMPLATE_STYLES / name).read_text(encoding="utf-8"),
+        )
         for name in modules
     )
     return css + _page_break_css()

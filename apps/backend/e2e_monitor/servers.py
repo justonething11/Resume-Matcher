@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from sqlalchemy.exc import OperationalError
 
 from e2e_monitor.bundle import Bundle
 
@@ -127,6 +128,11 @@ class Servers:
                 "CURL_CA_BUNDLE",
                 "NODE_EXTRA_CA_CERTS",
                 "SYSTEMROOT",
+                "USERPROFILE",
+                "HOMEDRIVE",
+                "HOMEPATH",
+                "TEMP",
+                "TMP",
                 "TMPDIR",
                 "LANG",
                 "LITELLM_LOCAL_MODEL_COST_MAP",
@@ -142,6 +148,8 @@ class Servers:
                 "LLM_API_BASE": selected.api_base or "",
                 "REASONING_EFFORT": selected.reasoning_effort or "",
                 "FRONTEND_BASE_URL": self.frontend_url,
+                "PYTHONUTF8": "1",
+                "PYTHONIOENCODING": "utf-8",
                 "NO_PROXY": ",".join(
                     filter(
                         None,
@@ -161,7 +169,7 @@ class Servers:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             os.fchmod(descriptor, 0o600)
-            return os.fdopen(descriptor, "w")
+            return os.fdopen(descriptor, "w", encoding="utf-8")
         except BaseException:
             os.close(descriptor)
             raise
@@ -264,10 +272,24 @@ class Servers:
         if self._credentials_prepared:
             from app.database import Database
 
-            db = Database(db_path=self.bundle.data_dir / "resume_matcher.db")
             try:
-                db.clear_api_keys()
+                deadline = time.monotonic() + 5.0
+                delay = 0.05
+                while True:
+                    db = Database(db_path=self.bundle.data_dir / "resume_matcher.db")
+                    try:
+                        db.clear_api_keys()
+                        break
+                    except OperationalError as error:
+                        transient_windows_wal = os.name == "nt" and (
+                            "disk i/o error" in str(error).lower()
+                        )
+                        if not transient_windows_wal or time.monotonic() >= deadline:
+                            raise
+                    finally:
+                        asyncio.run(db.close())
+                    time.sleep(delay)
+                    delay = min(delay * 2, 0.5)
             finally:
-                asyncio.run(db.close())
                 (self.bundle.data_dir / ".secret_key").unlink(missing_ok=True)
                 self._credentials_prepared = False
